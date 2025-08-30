@@ -581,6 +581,7 @@ class ChatLLMStreamer:
         self.thought_acc = ''
         self.auto_restart = False
         self.busy = False
+        self.emit_thoughts = True
         self.def_sys_prompt = '你是一名经验丰富的编程语言教师，一对一教学生编程。'
 
     def thread_fun(self) -> None:
@@ -621,7 +622,8 @@ class ChatLLMStreamer:
             elif isinstance(output, LLMChatThoughtChunk):
                 if output.id == id:
                     self.thought_acc = self.thought_acc + output.chunk
-                    yield ('thought', output.chunk)
+                    if self.emit_thoughts:
+                        yield ('thought', output.chunk)
             elif isinstance(output, LLMChatDone):
                 if output.id == id:
                     break

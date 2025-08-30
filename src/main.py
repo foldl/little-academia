@@ -34,9 +34,10 @@ def pre_run():
         if len(args) == 0:
             args.append(os.getenv('CHATLLM_ACADEMIA_MODEL', ':qwen3-coder'))
 
-        llm_args = ['--max-length', '8000', '--batch-size', '400', '-ngl', 'all', '-m'] + args
+        llm_args = ['--max-length', '8000', '--batch-size', '400', '-ngl', 'all', '+detect_thoughts', '-m'] + args
         obj.llm = chatllm.ChatLLM(chatllm.LibChatLLM(), llm_args, auto_start=False)
         obj.streamer = chatllm.ChatLLMStreamer(obj.llm)
+        obj.streamer.emit_thoughts = False
 
         if obj.state_file.exists():
             with open(obj.state_file, 'r', encoding='utf-8') as f:
@@ -59,10 +60,34 @@ def save(obj: AttributeDict, rerun = True):
     if rerun:
         st.rerun()
 
+@st.dialog("请稍等", dismissible=False)
+def do_spinner_dialog(msg: str, func) -> None:
+    if not st.spinner_dialog_visible: return
+    with st.spinner(msg, show_time=True):
+        st.spinner_dialog_visible = False
+        try:
+            func()
+        except:
+            pass
+    st.rerun()
+
+def spinner_dialog(msg: str, func) -> None:
+    st.spinner_dialog_visible = True
+    do_spinner_dialog(msg, func)
+
+def run_llm(obj, func) -> str:
+    with st.empty():
+        for x in func():
+            lines = obj.streamer.acc.splitlines()
+            if len(lines) > 0:
+                st.text(lines[-1])
+    acc: str = obj.streamer.acc
+    return acc.strip()
+
 def extract_basic_info(obj):
     prompt = f'从下面的自我介绍中提取名字(name)、要学习的编程语言(language)、想要达到的学习目标(target)，以 json 格式输出。\n\n{obj.state.profile}'
     fields = ['name', 'language', 'target']
-    with st.spinner("让我看一看 ...", show_time=True):
+    def run():
         for i in range(3):
             response: str = obj.streamer.call(prompt)
             o = extract_json(response)
@@ -76,11 +101,13 @@ def extract_basic_info(obj):
                 elif o['target'] == '':
                     st.toast('你想达到什么目标？', icon="❓")
                 else:
-                    return o
+                    obj.state.basic_info = o
+                    save(obj, rerun=False)
                 break
             except:
                 pass
-    return None
+
+    spinner_dialog("让我看一看 ...", run)
 
 def create_profile(obj: AttributeDict):
     st.header("让我们开始吧", divider=True)
@@ -96,17 +123,15 @@ def create_profile(obj: AttributeDict):
     if left.button(":sparkles: 给我灵感", width="stretch", help='让 AI 帮忙写一段自我介绍。'):
         obj.profile = ''
         obj.streamer.restart()
-        prompt = f'一名叫克劳德的小朋友想要学习编程，现在老师要求他做自我介绍，说明想学 {selection} 语言，想入门还是更深入，等等。帮他写一份简单的自我介绍。注意：直接输出介绍。'
-        obj.profile_ai = st.write_stream(obj.streamer.chat(prompt))
-        st.rerun()
+        def run():
+            prompt = f'一名叫克劳德的小朋友想要学习编程，现在老师要求他做自我介绍，说明想学 {selection} 语言，想入门还是更深入，等等。帮他写一份简单的自我介绍。注意：直接输出介绍。'
+            obj.profile_ai = run_llm(obj, lambda: obj.streamer.chat(prompt))
+        spinner_dialog("...", run)
 
     if middle.button("好了", icon="😃", width="stretch", type='primary'):
         if isinstance(user_intro, str) and (len(user_intro) > 0):
             obj.state.profile = user_intro
-            o = extract_basic_info(obj)
-            if o is not None:
-                obj.state.basic_info = o
-                save(obj)
+            extract_basic_info(obj)
         else:
             st.toast('一定要先自我介绍哦。', icon="🚨")
 
@@ -140,10 +165,11 @@ def make_plan(obj):
     o = obj.state.basic_info
     st.header(f":rainbow[{o['name']}]，你好。", divider=True)
     prompt = '你是一名经验丰富的编程语言教师，现在要为一名小学生量身定制学习计划，总课时 15 节。输出 json 格式: {"plan": [{"title": ..., "items": ["...", ...]}, ...]}。小学生信息\n\n' + f'{json.dumps(o, indent=4, ensure_ascii=False)}'
-    with st.spinner("现在让我来为你量身定制学习计划 ...", show_time=True):
+
+    def run():
         while True:
             obj.streamer.restart()
-            response: str = st.write_stream(obj.streamer.chat(prompt))
+            response: str = run_llm(obj, lambda: obj.streamer.chat(prompt))
             o = extract_json(response)
             try:
                 if not ('plan' in o):
@@ -165,7 +191,9 @@ def make_plan(obj):
                 break
             except:
                 pass
-    save(obj)
+        save(obj)
+
+    spinner_dialog("量身定制学习计划 ...", run)
 
 def epilog(obj: AttributeDict):
     o = obj.state.basic_info
@@ -188,10 +216,12 @@ def epilog(obj: AttributeDict):
             st.rerun()
         return
 
-    with st.spinner("送你一首小诗 ...", show_time=True):
+    def run():
         obj.streamer.restart()
         obj.state.epilog = st.write_stream(obj.streamer.chat(prompt))
-        save(obj)
+        save(obj, rerun=False)
+
+    spinner_dialog("送你一首小诗 ...", run)
 
 def prepare_one_excise(obj: AttributeDict, lesson: int) -> list:
     prompt = f'''你是一名经验丰富的编程语言教师，现在要根据讲义出几道选择题做练习。只以 json 格式输出:[{{"problem": "...", "choices": ["...", ...], "answer": "A|B|C|D"}}]。
@@ -205,15 +235,16 @@ def prepare_one_excise(obj: AttributeDict, lesson: int) -> list:
 {json.dumps(obj.state.content[lesson], indent=4, ensure_ascii=False)}
 
 '''
-    with st.spinner("学了新知识，让我们来做几道练习题 ...", show_time=True):
-        while True:
-            response = obj.streamer.call(prompt, restart=True)
-            l = extract_json(response, '[', ']')
-            if not test_obj_list(l, ['problem', 'answer', ('choices', list)]): continue
-            break
-    return l
+    while True:
+        obj.streamer.restart()
+        response = run_llm(obj, lambda: obj.streamer.chat(prompt))
+        l = extract_json(response, '[', ']')
+        if not test_obj_list(l, ['problem', 'answer', ('choices', list)]): continue
+        return l
 
 def prepare_one_lesson(obj: AttributeDict, lesson: int) -> str:
+    obj.one_lesson = None
+
     prompt = f'''你是一名经验丰富的编程语言教师，现在要为生成一节的学习讲义，以 markdown 格式输出。不要生成练习题。
 
 # 小学生信息
@@ -240,17 +271,26 @@ def prepare_one_lesson(obj: AttributeDict, lesson: int) -> str:
 {json.dumps(obj.state.plan[lesson + 1], indent=4, ensure_ascii=False)}
 '''
 
-    with st.spinner("现在让我来为你准备要学习的内容 ...", show_time=True):
-        obj.streamer.restart()
-        return st.write_stream(obj.streamer.chat(prompt))
+    obj.streamer.restart()
+    return run_llm(obj, lambda: obj.streamer.chat(prompt))
 
 def prepare_content(obj: AttributeDict, lesson: int):
+    def run():
+        lesson = prepare_one_lesson(obj, len(obj.state.content))
+        obj.state.content.append(lesson)
+        save(obj, rerun=False)
+
     while len(obj.state.content) <= lesson:
-        obj.state.content.append(prepare_one_lesson(obj, len(obj.state.content)))
+        spinner_dialog("准备学习内容 ...", run)
 
 def prepare_excise(obj: AttributeDict, lesson: int):
+    def run():
+        excise = prepare_one_excise(obj, len(obj.state.excises))
+        obj.state.excises.append(excise)
+        save(obj, rerun=False)
+
     while len(obj.state.excises) <= lesson:
-        obj.state.excises.append(prepare_one_excise(obj, len(obj.state.excises)))
+        spinner_dialog("准备课后练习 ...", run)
 
 @st.dialog("讲题", dismissible=False)
 def explain(obj, problem: str, choices: list):
@@ -279,7 +319,7 @@ def do_excise(obj, lesson: int):
     if obj.state.excises is None: obj.state.excises = []
     if len(obj.state.excises) <= lesson:
         prepare_excise(obj, lesson)
-        save(obj)
+        st.rerun()
         return
     problems = obj.state.excises[lesson]
     progress = obj.state.progress[lesson]
@@ -291,20 +331,53 @@ def do_excise(obj, lesson: int):
         return
 
     o = problems[next]
-    if (len(o['choices']) <= 1) or (len(o['choices']) > 4):
+    choices = o['choices']
+    answer  = o['answer']
+    if len(answer) > 1: answer = answer[0]
+
+    if (len(choices) <= 1) or (len(choices) > 4):
         progress['next_problem'] += 1
         st.rerun()
 
-    items = ['**' + a[0] + '**. ' + a[1] for a in zip(['A', 'B', 'C', 'D'], o['choices'])]
+    tags = ['A', 'B', 'C', 'D']
+    for i in range(len(choices)):
+        s: str = choices[i]
+        if s.startswith(tags[i] + '. '):
+            choices[i] = s[3:]
 
-    r = st.radio(o['problem'], items, index=None,)
-    if isinstance(r, str) and r.startswith('**' + o['answer']):
+    items = ['. '.join(a) for a in zip(['A', 'B', 'C', 'D'], o['choices'])]
+
+    question: str = o['problem']
+    if '\n' in question:
+        i = question.find('\n')
+        st.subheader(question[:i])
+        question = question[i+1:].strip()
+        if question.startswith('```'):
+            st.write(question)
+        else:
+            st.code(question)
+    else:
+        st.subheader(question)
+    for i in range(len(choices)):
+        t, c = st.columns([1,10], vertical_alignment='center')
+        with t:
+            st.subheader(tags[i])
+        with c:
+            s = choices[i]
+            if ('\n' in s) and (not ('```' in s)):
+                st.code(s)
+            else:
+                st.write(s)
+
+    r = st.radio(o['problem'], tags, index=None, horizontal=True, label_visibility='hidden')
+    if r == answer:
         st.balloons()
         if  st.button('下一题'):
             progress['next_problem'] += 1
             st.rerun()
     elif isinstance(r, str):
         if st.button('讲一讲'):
+            progress['next_problem'] += 1
             # streamlit is buggy
             obj.show_dialog = True
             explain(obj, o['problem'], items)
@@ -344,7 +417,7 @@ def study(obj: AttributeDict):
     lesson = obj.state.current_lesson
     if len(obj.state.content) <= lesson:
         prepare_content(obj, lesson)
-        save(obj)
+        st.rerun()
         return
 
     while len(obj.state.progress) <= lesson:
