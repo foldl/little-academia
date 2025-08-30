@@ -111,9 +111,9 @@ def extract_basic_info(obj):
 
 def create_profile(obj: AttributeDict):
     st.header("让我们开始吧", divider=True)
-    st.caption("请先介绍一下你自己，想学什么语言，想入门还是更深入，等等。")
     all_languages = ["Python", "C++", "C", "Java", "C#", "JavaScript", "Visual Basic", "Go", "Lisp", "Swift", "Julia", "Lua"]
     selection = st.pills(f"小学究能教你 :rocket::rocket: :rainbow[**300**] :rocket::rocket: 多种编程语言，下面 {len(all_languages)} 种比较常见的编程语言。只要你想学，哪种都可以。", all_languages, selection_mode="single", default='Python')
+    st.caption("请先介绍一下你自己，想学什么语言，想入门还是更深入，等等。")
     user_intro = st.text_area(
         "自我介绍:",
         obj.profile_ai, height=300
@@ -134,6 +134,12 @@ def create_profile(obj: AttributeDict):
             extract_basic_info(obj)
         else:
             st.toast('一定要先自我介绍哦。', icon="🚨")
+
+    with st.expander("注意事项"):
+        st.write('''
+* 内容由大语言模型生成，请注意甄别。
+* 生成的题目可能存在多个正确选项，请使用“讲一讲”按钮分析、解答。
+        ''')
 
 def extract_json(s: str, tag_start: str='{', tag_end: str='}') -> dict:
     start = s.find(tag_start)
@@ -211,9 +217,16 @@ def epilog(obj: AttributeDict):
 
     if obj.state.epilog is not None:
         st.markdown(obj.state.epilog)
-        if st.button('我要复习'):
-            obj.revision = True
-            st.rerun()
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button('我要复习', width="stretch", type='primary'):
+                obj.revision = True
+                st.rerun()
+        with c2:
+            if st.button('重新学习', width="stretch", type='secondary'):
+                obj.state.progress = []
+                obj.state.current_lesson = 0
+                save(obj)
         return
 
     def run():
@@ -429,7 +442,7 @@ def study(obj: AttributeDict):
 
     if not progress['lecture']:
         st.write(obj.state.content[lesson])
-        if st.button('学好了', type='primary'):
+        if st.button('学会了', type='primary'):
             progress['lecture'] = True
             save(obj)
         return
